@@ -7,7 +7,6 @@ export function requireAuth(req, res, next) {
     return res.status(500).json({ error: 'Internal server error' });
   }
 
-  // 1. Handle case-insensitive "Bearer" and extra whitespace safely
   const authHeader = req.headers.authorization;
   const match = authHeader?.match(/^Bearer\s+(\S+)$/i);
   const token = match ? match[1] : null;
@@ -16,7 +15,6 @@ export function requireAuth(req, res, next) {
     return res.status(401).json({ error: 'Missing token' });
   }
 
-  // 2. Verify token and distinguish expiration from tampering
   let payload;
   try {
     payload = jwt.verify(token, process.env.JWT_SECRET);
@@ -27,13 +25,10 @@ export function requireAuth(req, res, next) {
     return res.status(401).json({ error: 'Invalid token' });
   }
 
-  // 3. Guard against malformed payloads missing sessionId
   if (!payload?.sessionId) {
     return res.status(401).json({ error: 'Invalid token payload' });
   }
 
-  // 4. Verify active session in SQLite
-  // NOTE: Ensure `expires_at` in your DB uses 'YYYY-MM-DD HH:MM:SS' format to match datetime('now')
   const session = db
     .prepare(
       `SELECT id FROM sessions 
