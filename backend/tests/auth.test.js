@@ -1,63 +1,141 @@
-// import { describe, it, beforeEach, afterEach } from 'node:test';
-// import assert from 'node:assert/strict';
-// import jwt from 'jsonwebtoken';
-// import db from '../db.js';
-// import { requireAuth } from '../middleware/auth.js';
-
-import { describe, it, before, after } from 'node:test';
+// tests/auth.test.js
+import { describe, it, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
-import jwt from 'jsonwebtoken';
-import { makeSession, makeAccess, makeFresh, hashToken } from '../utils/jwt.js';
+import request from 'supertest';
+import express from 'express';
 
-describe('Auth Token Generators', () => {
-  const originalSecret = process.env.JWT_SECRET;
-  const originalExpires = process.env.JWT_EXPIRES;
+process.env.DB_PATH = ':memory:';
+process.env.JWT_SECRET = 'test-super-secret-key-123';
 
-  before(() => {
-    process.env.JWT_SECRET = 'test-super-secret-key-123';
-    delete process.env.JWT_EXPIRES;
+const { default: db } = await import('../db.js');
+const { default: authRouter } = await import('../middleware/routes/auth.js');
+const { requireAuth } = await import('../middleware/auth.js');
 
-  after(() => {
-    process.env.JWT_SECRET = originalSecret;
-    process.env.JWT_EXPIRES = originalExpires;
-  });
-
-  it('makeSession() generates a valid UUID v4', () => {
-    const sessionId = makeSession();
-    const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
-    
-    assert.match(sessionId, uuidRegex);
-  });
-
-  it('makeAccess() signs a valid JWT with expected payload and 15m expiry', () => {
-    const token = makeAccess('+254700000000', 'Jane Doe', 'session-123');
-    const decoded = jwt.verify(token, process.env.JWT_SECRET);
-
-    assert.equal(decoded.phone, '+254700000000');
-    assert.equal(decoded.name, 'Jane Doe');
-    assert.equal(decoded.sessionId, 'session-123');
-    
-    assert.equal(decoded.exp - decoded.iat, 900);
-  });
-
-  it('makeAccess() throws an error if JWT_SECRET is missing', () => {
-    delete process.env.JWT_SECRET;
-
-    assert.throws(
-      () => makeAccess('+254700000000', 'Jane Doe', 'session-123'),
-      /JWT_SECRET environment variable is missing/
-    );
-
-    // Restore secret for any subsequent tests
-    process.env.JWT_SECRET = 'test-super-secret-key-123';
-  });
-
-  it('makeFresh() generates a 96-character hex string', () => {
-    const refreshToken = makeFresh();
-    
-    // 48 bytes in hex = 96 characters
-    assert.equal(refreshToken.length, 96);
-    assert.match(refreshToken, /^[0-9a-f]+$/i);
-  });
+const app = express();
+app.use(express.json());
+app.use('/auth', authRouter);
+app.get('/protected', requireAuth, (req, res) => {
+  res.json({ ok: true, user: req.user });
 });
+
+describe('Auth Routes & Session Security', () => {
+  beforeEach(() => {
+    db.exec(`
+      DELETE FROM refresh_tokens;
+      DELETE FROM sessions;
+      DELETE FROM users;
+    `);
+  });
+
+  it('POST /auth/login creates user, session, and returns tokens', async () => {
+    const res = await request(app)
+      .post('/auth/login')
+      .send({ phone: '+254700000001', name: 'PlayerOne' });
+
+    assert.equal(res.status, 200);
+    assert.equal(res.body.ok, true);
+    assert.ok(res.body.access);
+    assert.ok(res.body.refresh);
+    // Schema normalizes +254700000001 -> 254700000001
+    assert.deepEqual(res.body.player, { phone: '254700000001', name: 'PlayerOne' });
+
+    const tokenRow = db.prepare(`SELECT token FROM refresh_tokens`).get();
+    assert.notEqual(tokenRow.token, res.body.refresh);
+  });
+
+  it('POST /auth/login updates user name on subsequent login', async () => {
+    await request(app).post('/auth/login').send({ phone: '+254700000001', name: 'OldName' });
+    const res = await request(app).post('/auth/login').send({ phone: '+254700000001', name: 'NewName' });
+
+    assert.equal(res.status, 200);
+    const user = db.prepare(`SELECT name FROM users WHERE phone = ?`).get('254700000001');
+    assert.equal(user.name, 'NewName');
+  });
+
+  it('GET /protected allows valid access token and blocks missing/bad tokens', async () => {
+    const login = await request(app)
+      .post('/auth/login')
+      .send({ phone: '+254700000001', name: 'PlayerOne' });
+
+    const okRes = await request(app)
+      .get('/protected')
+      .set('Authorization', `Bearer ${login.body.access}`);
+
+    assert.equal(okRes.status, 200);
+    assert.equal(okRes.body.user.phone, '254700000001');
+
+    const failRes = await request(app).get('/protected');
+    assert.equal(failRes.status, 401);
+  });
+
+  it('POST /auth/refresh rotates tokens and preserves user name', async () => {
+    const login = await request(app)
+      .post('/auth/login')
+      .send({ phone: '+254700000001', name: 'PlayerOne' });
+
+    const refreshRes = await request(app)
+      .post('/auth/refresh')
+      .send({ refresh: login.body.refresh });
+
+    assert.equal(refreshRes.status, 200);
+    assert.ok(refreshRes.body.access);
+    assert.ok(refreshRes.body.refresh);
+    assert.notEqual(refreshRes.body.refresh, login.body.refresh);
+
+    const me = await request(app)
+      .get('/protected')
+      .set('Authorization', `Bearer ${refreshRes.body.access}`);
+
+    assert.equal(me.body.user.name, 'PlayerOne');
+  });
+
+  it('POST /auth/refresh kills entire session if an old refresh token is reused', async () => {
+    const login = await request(app)
+      .post('/auth/login')
+      .send({ phone: '+254700000001', name: 'PlayerOne' });
+
+    const firstRefresh = login.body.refresh;
+
+    const rotateRes = await request(app)
+      .post('/auth/refresh')
+      .send({ refresh: firstRefresh });
+    assert.equal(rotateRes.status, 200);
+
+    const replayRes = await request(app)
+      .post('/auth/refresh')
+      .send({ refresh: firstRefresh });
+
+    assert.equal(replayRes.status, 401);
+    assert.match(replayRes.body.error, /reuse detected/i);
+
+    const blockedRes = await request(app)
+      .get('/protected')
+      .set('Authorization', `Bearer ${rotateRes.body.access}`);
+
+    assert.equal(blockedRes.status, 401);
+  });
+
+  it('POST /auth/logout immediately revokes session and blocks protected routes', async () => {
+    const login = await request(app)
+      .post('/auth/login')
+      .send({ phone: '+254700000001', name: 'PlayerOne' });
+
+    const logoutRes = await request(app)
+      .post('/auth/logout')
+      .send({ refresh: login.body.refresh });
+
+    assert.equal(logoutRes.status, 200);
+
+    const protectedRes = await request(app)
+      .get('/protected')
+      .set('Authorization', `Bearer ${login.body.access}`);
+
+    assert.equal(protectedRes.status, 401);
+
+    const refreshRes = await request(app)
+      .post('/auth/refresh')
+      .send({ refresh: login.body.refresh });
+
+    assert.equal(refreshRes.status, 401);
+  });
 });
