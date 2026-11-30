@@ -11,7 +11,7 @@ export function getCache(key) {
 
   return entry.data;
 }
-
+//ttl -time to live
 export function setCache(key, data, ttlMs = 3000) {
   cache.set(key, {
     data,
