@@ -1,5 +1,5 @@
-import jwt from 'jsonwebtoken';
 import db from '../db.js';
+import { verifyAccess } from '../utils/jwt.js';
 
 export function requireAuth(req, res, next) {
   if (!process.env.JWT_SECRET) {
@@ -17,7 +17,7 @@ export function requireAuth(req, res, next) {
 
   let payload;
   try {
-    payload = jwt.verify(token, process.env.JWT_SECRET);
+    payload = verifyAccess(token);
   } catch (err) {
     if (err.name === 'TokenExpiredError') {
       return res.status(401).json({ error: 'Token expired' });
@@ -25,7 +25,7 @@ export function requireAuth(req, res, next) {
     return res.status(401).json({ error: 'Invalid token' });
   }
 
-  if (!payload?.sessionId) {
+  if (!payload?.sessionId || !payload?.phone) {
     return res.status(401).json({ error: 'Invalid token payload' });
   }
 
