@@ -20,7 +20,6 @@ testDb.exec(`
   INSERT INTO users (phone, name) VALUES ('254799999999', 'OtherPlayer');
 `);
 
-// 2. Build a minimal Express app mirroring your middleware & routes/saves.js
 const app = express();
 app.use(express.json());
 
