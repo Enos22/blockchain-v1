@@ -4,7 +4,7 @@ const stageEnum = z.enum(['easy', 'medium', 'hard', 'pro'], {
   errorMap: () => ({ message: 'Stage must be easy, medium, hard, or pro.' }),
 });
 
-const kenyanPhoneSchema = z
+export const kenyanPhoneSchema = z
   .string({ required_error: 'Phone number is required.' })
   .transform((val) => val.replace(/[\s\-()+]/g, ''))
   .transform((val) => {
