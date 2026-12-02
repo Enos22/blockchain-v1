@@ -5,7 +5,6 @@ import Database from 'better-sqlite3';
 import { validate } from '../middleware/validate.js';
 import { saveSchema, kenyanPhoneSchema } from '../schemas/game.schema.js';
 
-// 1. Setup an isolated in-memory database
 const testDb = new Database(':memory:');
 testDb.pragma('foreign_keys = ON');
 testDb.exec(`
