@@ -2,7 +2,10 @@ import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import express from 'express';
 import Database from 'better-sqlite3';
+import { validate } from '../middleware/validate.js';
+import { saveSchema, kenyanPhoneSchema } from '../schemas/game.schema.js';
 
+// 1. Setup an isolated in-memory database
 const testDb = new Database(':memory:');
 testDb.pragma('foreign_keys = ON');
 testDb.exec(`
@@ -17,9 +20,7 @@ testDb.exec(`
   INSERT INTO users (phone, name) VALUES ('254799999999', 'OtherPlayer');
 `);
 
-import { validate } from '../middleware/validate.js';
-import { saveSchema, kenyanPhoneSchema } from '../schemas/game.schema.js';
-
+// 2. Build a minimal Express app mirroring your middleware & routes/saves.js
 const app = express();
 app.use(express.json());
 
@@ -34,23 +35,52 @@ const upsertSaveStmt = testDb.prepare(`
   INSERT INTO player_saves (phone, score, level, lines, board, time_left, stage, mode)
   VALUES (?, ?, ?, ?, ?, ?, ?, ?)
   ON CONFLICT(phone) DO UPDATE SET
-    score = excluded.score, level = excluded.level, lines = excluded.lines,
-    board = excluded.board, time_left = excluded.time_left, stage = excluded.stage,
-    mode = excluded.mode, updated_at = CURRENT_TIMESTAMP
+    score = excluded.score,
+    level = excluded.level,
+    lines = excluded.lines,
+    board = excluded.board,
+    time_left = excluded.time_left,
+    stage = excluded.stage,
+    mode = excluded.mode,
+    updated_at = CURRENT_TIMESTAMP
 `);
+
 const getSaveStmt = testDb.prepare(`SELECT * FROM player_saves WHERE phone = ?`);
 
 app.post('/saves', mockAuth, validate(saveSchema), (req, res) => {
   const { playerId, score, level, lines, board, timeLeft, stage, mode } = req.body;
-  if (req.user.phone !== playerId) return res.status(403).json({ error: 'Forbidden' });
-  upsertSaveStmt.run(playerId, score, level, lines, JSON.stringify(board), timeLeft, stage, mode);
+
+  const parsedPhone = kenyanPhoneSchema.safeParse(playerId);
+  const normalizedPhone = parsedPhone.success ? parsedPhone.data : playerId;
+
+  if (req.user.phone !== normalizedPhone) {
+    return res.status(403).json({ error: 'Forbidden' });
+  }
+
+  upsertSaveStmt.run(
+    normalizedPhone,
+    score,
+    level,
+    lines,
+    JSON.stringify(board),
+    timeLeft,
+    stage,
+    mode
+  );
+
   res.json({ ok: true });
 });
 
 app.get('/saves/:phone', mockAuth, (req, res) => {
   const parsed = kenyanPhoneSchema.safeParse(req.params.phone);
-  if (!parsed.success) return res.status(400).json({ error: 'Invalid phone number' });
-  if (req.user.phone !== parsed.data) return res.status(403).json({ error: 'Forbidden' });
+  if (!parsed.success) {
+    return res.status(400).json({ error: 'Invalid phone number' });
+  }
+
+  if (req.user.phone !== parsed.data) {
+    return res.status(403).json({ error: 'Forbidden' });
+  }
+
   const save = getSaveStmt.get(parsed.data);
   res.json({ save: save ? { ...save, board: JSON.parse(save.board || '[]') } : null });
 });
@@ -143,7 +173,7 @@ describe('Saves API', () => {
       },
       body: JSON.stringify({
         playerId: '0712345678',
-        score: 99999, 
+        score: 99999,
         level: 1,
         lines: 1,
         board: emptyBoard(),
