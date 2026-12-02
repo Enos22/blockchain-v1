@@ -25,12 +25,15 @@ const getSaveStmt = db.prepare(`SELECT * FROM player_saves WHERE phone = ?`);
 r.post('/', requireAuth, validate(saveSchema), (req, res) => {
   const { playerId, score, level, lines, board, timeLeft, stage, mode } = req.body;
 
-  if (req.user.phone !== playerId) {
+  const parsedPhone = kenyanPhoneSchema.safeParse(playerId);
+  const normalizedPhone = parsedPhone.success ? parsedPhone.data : playerId;
+
+  if (req.user.phone !== normalizedPhone) {
     return res.status(403).json({ error: 'Forbidden' });
   }
 
   upsertSaveStmt.run(
-    playerId,
+    normalizedPhone,
     score,
     level,
     lines,
